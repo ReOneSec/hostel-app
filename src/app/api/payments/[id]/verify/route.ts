@@ -88,12 +88,25 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       }
     });
 
+    const bill = payment.bill;
+    const newPaidAmount = bill.paidAmount.toNumber() + payment.amount.toNumber();
+    const totalAmount = bill.totalAmount.toNumber();
+    const remainingBalance = totalAmount - newPaidAmount;
+    const lateFeeDue = Number(bill.lateFee || 0);
+    const hasUnpaidLateFee = status === "APPROVED" && lateFeeDue > 0 && remainingBalance > 0;
+
     // Send email notification
     const studentName = payment.user.studentProfile?.fullName || payment.user.username;
     await sendEmail({
       to: payment.user.email,
       subject: `Payment ${status === "APPROVED" ? "Approved" : "Rejected"} - Mirror Hostels`,
-      html: paymentStatusEmail(studentName, status as "APPROVED" | "REJECTED", payment.amount.toString(), rejectionReason),
+      html: paymentStatusEmail(
+        studentName,
+        status as "APPROVED" | "REJECTED",
+        payment.amount.toString(),
+        rejectionReason,
+        hasUnpaidLateFee ? lateFeeDue : undefined
+      ),
       userId: payment.user.id,
       type: "PAYMENT_STATUS",
     });
@@ -109,6 +122,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           eventKey: `payment-approved-${paymentId}`,
           dedupKey: `payment-approved:${paymentId}`,
         });
+
+        if (hasUnpaidLateFee) {
+          await createSystemNotice({
+            targetUserId: payment.user.id,
+            title: "Late fee still due",
+            body: `Your payment of Rs. ${payment.amount} was approved. Late fee of Rs. ${lateFeeDue} is still due — please pay the remaining Rs. ${remainingBalance} soon to stop further late fees.`,
+            eventKey: `late-fee-due-${paymentId}`,
+            dedupKey: `late-fee-due:${paymentId}`,
+          });
+        }
       } else {
         await createSystemNotice({
           targetUserId: payment.user.id,

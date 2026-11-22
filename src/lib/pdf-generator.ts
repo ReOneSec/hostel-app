@@ -176,8 +176,13 @@ export function generateInvoicePDF(bill: any, userProfile?: any, saveToFile = tr
     }
   }
 
-  if (Number(bill.lateFee) > 0) {
-    tableData.push(["Late Fee", formatCurrency(bill.lateFee)]);
+  const lateFeeNum = Number(bill.lateFee || 0);
+  const waivedNum = Number(bill.lateFeeWaived || 0);
+  if (lateFeeNum > 0) {
+    const label = waivedNum > 0 ? `Late Fee (${formatCurrency(waivedNum)} waived)` : "Late Fee";
+    tableData.push([label, formatCurrency(lateFeeNum)]);
+  } else if (waivedNum > 0) {
+    tableData.push([`Late Fee (waived ${formatCurrency(waivedNum)})`, "Rs. 0"]);
   }
 
   autoTable(doc, {
@@ -226,11 +231,11 @@ export function generateInvoicePDF(bill: any, userProfile?: any, saveToFile = tr
 
   // 4. TOTAL AMOUNT & PAYMENT & TRANSACTION DETAILS
   const summaryY = finalY + 8;
-  const summaryHeight = 42;
+  const summaryHeight = 55;
 
   // Extract Payment Paid Date and UTR Number
   const verifiedPayment =
-    bill.payments?.find((p: any) => p.status === "VERIFIED") ||
+    bill.payments?.find((p: any) => p.status === "APPROVED") ||
     bill.payments?.[0];
 
   const rawPaidDate =
@@ -253,17 +258,21 @@ export function generateInvoicePDF(bill: any, userProfile?: any, saveToFile = tr
     }
   }
 
-  const rawUtr =
-    bill.utrNumber ||
-    bill.utr ||
-    verifiedPayment?.utrNumber ||
-    verifiedPayment?.transactionId ||
-    bill.transactionId;
-
   const utrDisplay =
-    rawUtr && String(rawUtr).trim().length > 0
-      ? String(rawUtr).trim()
-      : "Not Available";
+    (verifiedPayment?.utrNumber || verifiedPayment?.transactionId || bill.utrNumber || "").trim()
+      ? String(verifiedPayment.utrNumber || verifiedPayment.transactionId || bill.utrNumber).trim()
+      : bill.pendingUtrNumber
+        ? `${String(bill.pendingUtrNumber).trim()} (under review)`
+        : "Not Available";
+
+  const hasApprovedPayment = Boolean(
+    verifiedPayment &&
+    (verifiedPayment.amount !== undefined || bill.paidAmount > 0) &&
+    paidDateDisplay !== "Not Available"
+  );
+  const lastPaymentDisplay = hasApprovedPayment
+    ? `${formatCurrency(verifiedPayment?.amount ?? bill.paidAmount)} · ${paidDateDisplay}`
+    : "—";
 
   // Left card: Payment Status & Transaction Details
   const statusCardWidth = 84;
@@ -323,43 +332,75 @@ export function generateInvoicePDF(bill: any, userProfile?: any, saveToFile = tr
   doc.setTextColor(...badgeText);
   doc.text(badgeLabel, badgeX + badgeWidth / 2, badgeY + 5, { align: "center" });
 
-  // Payment Paid Date Row
+  // Row 1: Amount Paid Row (+23.5)
   const row1Y = summaryY + 23.5;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...slateGrey);
-  doc.text("Payment Paid:", margin + 6, row1Y);
+  doc.text("Amount Paid:", margin + 6, row1Y);
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(...darkCharcoal);
-  doc.text(paidDateDisplay, margin + 31, row1Y);
+  doc.text(formatCurrency(bill.paidAmount), margin + 31, row1Y);
 
-  // UTR Number Row
+  // Row 2: Last Payment Row (+30)
   const row2Y = summaryY + 30;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...slateGrey);
-  doc.text("UTR Number:", margin + 6, row2Y);
+  doc.text("Last Payment:", margin + 6, row2Y);
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(...darkCharcoal);
-  doc.text(utrDisplay, margin + 31, row2Y);
+  doc.text(lastPaymentDisplay, margin + 31, row2Y);
+
+  // Row 3: UTR Number Row (+36.5)
+  const row3Y = summaryY + 36.5;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(...slateGrey);
+  doc.text("UTR Number:", margin + 6, row3Y);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(...darkCharcoal);
+  doc.text(utrDisplay, margin + 31, row3Y);
+
+  // Row 4: Late Fee Line (+43)
+  const balanceNum = Math.max(0, Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0));
+  let lateFeeValue: string | null = null;
+  if (lateFeeNum > 0 && balanceNum > 0) lateFeeValue = `${formatCurrency(lateFeeNum)} (unpaid)`;
+  else if (lateFeeNum > 0 && balanceNum === 0) lateFeeValue = `${formatCurrency(lateFeeNum)} (paid)`;
+  else if (lateFeeNum === 0 && waivedNum > 0) lateFeeValue = `Rs. 0 (waived ${formatCurrency(waivedNum)})`;
+
+  const row4Y = summaryY + 43;
+  if (lateFeeValue) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(...slateGrey);
+    doc.text("Late Fee:", margin + 6, row4Y);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(...darkCharcoal);
+    doc.text(lateFeeValue, margin + 31, row4Y);
+  }
 
   const totalNum = Number(bill.totalAmount || 0);
   const paidNum = Number(bill.paidAmount || 0);
   const pendingNum = Math.max(0, totalNum - paidNum);
 
-  // Balance Note
-  const row3Y = summaryY + 37;
+  // Row 5: Balance Note (+49.5)
+  const row5Y = summaryY + 49.5;
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
   doc.setTextColor(...slateGrey);
   if (isPaid) {
-    doc.text("Paid in full • Zero balance remaining", margin + 6, row3Y);
+    doc.text("Paid in full • Zero balance remaining", margin + 6, row5Y);
   } else {
-    doc.text(`Balance Due: ${formatCurrency(pendingNum)}`, margin + 6, row3Y);
+    doc.text(`Balance Due: ${formatCurrency(pendingNum)}`, margin + 6, row5Y);
   }
 
   // Right card: Total Amount (Bold & Visually Prominent)

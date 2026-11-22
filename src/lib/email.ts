@@ -113,7 +113,8 @@ export function paymentStatusEmail(
   name: string,
   status: "APPROVED" | "REJECTED",
   amount: string,
-  reason?: string
+  reason?: string,
+  lateFeeDue?: number
 ): string {
   const isApproved = status === "APPROVED";
   return `
@@ -124,6 +125,7 @@ export function paymentStatusEmail(
       <div style="background: #f8f9fa; padding: 32px; border-radius: 0 0 12px 12px;">
         <p>Hello <strong>${name}</strong>,</p>
         <p>Your payment of <strong>₹${amount}</strong> has been <strong>${status.toLowerCase()}</strong>.</p>
+        ${isApproved && lateFeeDue && lateFeeDue > 0 ? `<p><strong>Note:</strong> Late fee of ₹${lateFeeDue} is still due on this bill. Please pay the remaining balance soon to stop further late fees.</p>` : ""}
         ${reason ? `<p style="color: #e74c3c;"><strong>Reason:</strong> ${reason}</p>` : ""}
         ${!isApproved ? "<p>Please re-upload your payment proof with the correct details.</p>" : ""}
       </div>

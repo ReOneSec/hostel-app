@@ -16,22 +16,28 @@ export async function GET(
 
     const { id: billId } = await params;
 
-    const bill = await prisma.bill.findUnique({
-      where: { id: billId },
-      include: {
-        hostel: true,
-        user: {
-          include: {
-            studentProfile: true,
+    const [bill, pendingPayment] = await Promise.all([
+      prisma.bill.findUnique({
+        where: { id: billId },
+        include: {
+          hostel: true,
+          user: {
+            include: {
+              studentProfile: true,
+            },
+          },
+          payments: {
+            where: { status: "APPROVED" },
+            orderBy: { paymentDate: "desc" },
+            take: 1,
           },
         },
-        payments: {
-          where: { status: "APPROVED" },
-          orderBy: { paymentDate: "desc" },
-          take: 1,
-        },
-      },
-    });
+      }),
+      prisma.payment.findFirst({
+        where: { billId, status: "PENDING_REVIEW" },
+        orderBy: { paymentDate: "desc" },
+      }),
+    ]);
 
     if (!bill) {
       return errorResponse("Bill not found", 404, "NOT_FOUND");
@@ -58,17 +64,21 @@ export async function GET(
 
     // Format bill object for generator
     const latestPayment = bill.payments[0];
+    const pendingPayments = pendingPayment ? [pendingPayment] : [];
     const billData = {
       ...bill,
+      pendingPayments,
       rentAmount: Number(bill.rentAmount),
       establishmentFee: Number(bill.establishmentFee),
       bedFee: Number(bill.bedFee),
       messCharge: Number(bill.messCharge),
       lateFee: Number(bill.lateFee),
+      lateFeeWaived: Number(bill.lateFeeWaived || 0),
       totalAmount: Number(bill.totalAmount),
       paidAmount: Number(bill.paidAmount),
       paidDate: latestPayment?.paymentDate || null,
       utrNumber: latestPayment?.utrNumber || null,
+      pendingUtrNumber: pendingPayments[0]?.utrNumber || null,
     };
 
     const doc = generateInvoicePDF(billData, bill.user?.studentProfile, false);

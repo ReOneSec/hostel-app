@@ -45,7 +45,11 @@ export async function calculateLateFees(): Promise<number> {
 
     if (daysLate <= 0) continue;
 
-    const targetLateFee = daysLate * LATE_FEE_PER_DAY;
+    const waivedSoFar =
+      typeof bill.lateFeeWaived === "number"
+        ? bill.lateFeeWaived
+        : Number(bill.lateFeeWaived || 0);
+    const targetLateFee = Math.max(0, daysLate * LATE_FEE_PER_DAY - waivedSoFar);
     const currentLateFee =
       typeof bill.lateFee === "number"
         ? bill.lateFee
