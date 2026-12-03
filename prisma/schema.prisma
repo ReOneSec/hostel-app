@@ -419,6 +419,16 @@ model LateFeeRecord {
   @@map("late_fee_records")
 }
 
+model LateFeeMonthConfig {
+  id        String   @id @default(cuid())
+  year      Int
+  month     Int      // 1-12
+  enabled   Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@unique([year, month])
+}
+
 model MessConfig {
   id             String    @id @default(cuid())
   hostelId       String
