@@ -52,9 +52,9 @@ import { NextRequest, NextResponse } from "next/server";
 // only when an old native must be retired.
 // ─────────────────────────────────────────────────────────────────────────────
 const LATEST = {
-  version: "2.0.24",
+  version: "2.0.25",
   url: "https://mirrormess.vercel.app/api/app-update/bundle",
-  checksum: "bb0b0e2fedd102ca1b89c3926ee1997336304a88cdf015bbb8f776be3e165c2d",
+  checksum: "e5f3964a5aecb863facee3ba5bf9cf221396b7c666e173f32554fead440ab142",
   minNativeVersion: "2.0",
   latestNativeVersion: "2.0",
 };
