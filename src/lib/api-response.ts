@@ -9,6 +9,7 @@ export interface ApiResponse<T = unknown> {
   error?: string;
   code?: string;
   message?: string;
+  details?: unknown;
 }
 
 /**
@@ -22,17 +23,21 @@ export function successResponse<T>(data: T, status = 200): NextResponse {
 
 /**
  * Return an error response with human-readable error and optional machine code
+ * (2.0.26: optional structured `details`, e.g. the blocking bill on a
+ * sequential-payment 409 — existing callers pass none and are unaffected)
  */
 export function errorResponse(
   error: string,
   status = 400,
-  code?: string
+  code?: string,
+  details?: unknown
 ): NextResponse {
   return NextResponse.json(
     {
       success: false,
       error,
       ...(code ? { code } : {}),
+      ...(details !== undefined ? { details } : {}),
     } satisfies ApiResponse,
     { status }
   );

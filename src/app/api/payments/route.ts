@@ -73,6 +73,53 @@ export async function POST(req: NextRequest) {
       return errorResponse("Invalid bill", 400, "VALIDATION_ERROR");
     }
 
+    // Sequential-payment guard (2.0.26): a student must fully settle
+    // earlier months before paying a later one — paying December while
+    // October/November are still due is not allowed. Monthly bills only
+    // (month >= 1, i.e. rent); month-0 bed/establishment-fee bills never
+    // block and are never blocked by this rule. Split-bill shares are not
+    // Bill rows and never reach here (they carry no billId). Placed here —
+    // after ownership is proven, before any file upload — so a rejected
+    // out-of-order payment never uploads a proof image. "Unpaid" is an
+    // outstanding balance, not just status: a row whose status has not
+    // flipped to PAID yet but whose paidAmount covers the total is
+    // settled, and a PARTIALLY_PAID earlier month still blocks until it
+    // is fully settled.
+    if (bill.month >= 1) {
+      const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      const earlierBills = await prisma.bill.findMany({
+        where: {
+          userId: user.id,
+          month: { gte: 1 },
+          status: { in: ["GENERATED", "PARTIALLY_PAID", "OVERDUE"] },
+          OR: [
+            { year: { lt: bill.year } },
+            { year: bill.year, month: { lt: bill.month } },
+          ],
+        },
+        orderBy: [{ year: "asc" }, { month: "asc" }],
+        select: { id: true, month: true, year: true, totalAmount: true, paidAmount: true },
+      });
+      const blocker = earlierBills.find(
+        (b) => b.totalAmount.toNumber() - b.paidAmount.toNumber() > 0
+      );
+      if (blocker) {
+        const due = blocker.totalAmount.toNumber() - blocker.paidAmount.toNumber();
+        return errorResponse(
+          `Pay ${MONTH_NAMES[blocker.month - 1]} ${blocker.year} first — ₹${due.toLocaleString("en-IN")} still due. You can't pay ${MONTH_NAMES[bill.month - 1]} ${bill.year} while an earlier month is unpaid.`,
+          409,
+          "EARLIER_BILL_UNPAID",
+          {
+            earlierBillId: blocker.id,
+            earlierMonth: blocker.month,
+            earlierYear: blocker.year,
+            earlierMonthLabel: `${MONTH_NAMES[blocker.month - 1]} ${blocker.year}`,
+            amountDue: due,
+          }
+        );
+      }
+    }
+
     // If file is provided, upload it
     if (file) {
       if (!validateMimeType(file.type, ALLOWED_IMAGE_TYPES)) {
