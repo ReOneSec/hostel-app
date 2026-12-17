@@ -25,11 +25,12 @@ interface LateFeeCandidate {
 export async function calculateLateFees(): Promise<number> {
   const today = new Date();
 
-  // Per-month late-fee toggle: a missing row means ENABLED.
+  // Per-month late-fee toggle: a missing row means DISABLED — a new month
+  // starts with the late fee OFF until an admin turns it on for that month.
   const cfg = await prisma.lateFeeMonthConfig.findUnique({
     where: { year_month: { year: today.getFullYear(), month: today.getMonth() + 1 } },
   });
-  const lateFeeOn = !cfg || cfg.enabled;
+  const lateFeeOn = cfg?.enabled === true;
 
   // Find all unpaid bills that are past their due date
   const overdueBills = await prisma.bill.findMany({
@@ -42,17 +43,52 @@ export async function calculateLateFees(): Promise<number> {
     },
   });
 
-  // Disabled month: charge nothing, flip no status, send no notice and no
-  // push. Forgive the day's accrual into lateFeeWaived so these days are
-  // never charged retroactively if the month is re-enabled later.
+  // Disabled month: charge nothing and flip no status, but STILL send the
+  // daily overdue reminder (notice + push) — turning the late fee off must
+  // not silence due reminders. Forgive the day's accrual into
+  // lateFeeWaived so these days are never charged retroactively if the
+  // month is re-enabled later.
   if (!lateFeeOn) {
     const forgiven: { billId: string; userId: string; daysLate: number; accrual: number }[] = [];
+    const reminders: {
+      billId: string;
+      userId: string;
+      daysLate: number;
+      balance: number;
+      month: number;
+      year: number;
+    }[] = [];
 
     for (const bill of overdueBills) {
       const diffTime = today.getTime() - bill.dueDate.getTime();
       const daysLate = Math.floor(diffTime / (1000 * 60 * 60 * 24));
 
       if (daysLate <= 0) continue;
+
+      const totalAmount =
+        typeof bill.totalAmount === "number"
+          ? bill.totalAmount
+          : typeof bill.totalAmount?.toNumber === "function"
+          ? bill.totalAmount.toNumber()
+          : Number(bill.totalAmount || 0);
+      const paidAmount =
+        typeof bill.paidAmount === "number"
+          ? bill.paidAmount
+          : typeof bill.paidAmount?.toNumber === "function"
+          ? bill.paidAmount.toNumber()
+          : Number(bill.paidAmount || 0);
+      const balance = totalAmount - paidAmount;
+
+      if (balance > 0) {
+        reminders.push({
+          billId: bill.id,
+          userId: bill.userId,
+          daysLate,
+          balance,
+          month: bill.month,
+          year: bill.year,
+        });
+      }
 
       const waivedSoFar =
         typeof bill.lateFeeWaived === "number"
@@ -87,6 +123,69 @@ export async function calculateLateFees(): Promise<number> {
         }),
       ]);
       await prisma.$transaction(forgiveOps);
+    }
+
+    // Overdue reminders, once per bill per day. The daily dedupKey makes a
+    // same-day re-run a no-op: if today's reminder notice already exists,
+    // skip both the notice and the push.
+    const MONTH_NAMES = [
+      "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December",
+    ];
+    const dateStr = today.toISOString().slice(0, 10);
+
+    for (const reminder of reminders) {
+      const dedupKey = `system:bill-overdue-reminder:${reminder.billId}:${dateStr}`;
+
+      try {
+        const existing = await prisma.announcement.findUnique({
+          where: { idempotencyKey: dedupKey },
+        });
+        if (existing) continue;
+      } catch (err) {
+        console.error("[LateFee] Failed to check overdue reminder dedup:", err);
+        continue;
+      }
+
+      const label =
+        reminder.month >= 1
+          ? `${MONTH_NAMES[reminder.month - 1]} ${reminder.year} hostel`
+          : "hostel fee";
+      const body = `Your ${label} bill is overdue by ${reminder.daysLate} ${
+        reminder.daysLate === 1 ? "day" : "days"
+      }. Rs. ${reminder.balance.toFixed(0)} is still due. Please pay at the earliest.`;
+
+      // In-app system notice
+      try {
+        const { createSystemNotice } = await import("@/lib/services/announcements");
+        await createSystemNotice({
+          targetUserId: reminder.userId,
+          title: "Bill overdue",
+          body,
+          eventKey: `bill-overdue-${reminder.billId}`,
+          dedupKey,
+        });
+      } catch (err) {
+        console.error("[System Notice] Failed to create overdue reminder:", err);
+      }
+
+      // Push notification (HTTP v1) + in-app notification record
+      try {
+        const { notify } = await import("@/lib/notify");
+        await notify({
+          userId: reminder.userId,
+          title: "Bill overdue",
+          message: body,
+          type: "BILL_OVERDUE",
+          data: {
+            event: "BILL_OVERDUE",
+            route: "bill",
+            billId: reminder.billId,
+          },
+        });
+      } catch (pushErr) {
+        console.error("[LateFee] Failed to send overdue reminder push:", pushErr);
+      }
     }
 
     return 0;

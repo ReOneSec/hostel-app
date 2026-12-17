@@ -4,7 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { createAuditLog, getIpAddress, getUserAgent } from "@/lib/audit";
 
 // Per-month late-fee toggle. SUPER_ADMIN only — the setting is global
-// (all hostels, all bill types). A missing row means ENABLED.
+// (all hostels, all bill types). A missing row means DISABLED: a new
+// month starts with the late fee OFF until an admin turns it on.
 export async function GET() {
   try {
     const session = await auth();
@@ -24,7 +25,7 @@ export async function GET() {
 
     return NextResponse.json({
       data: {
-        current: { year, month, enabled: currentRow ? currentRow.enabled : true },
+        current: { year, month, enabled: currentRow ? currentRow.enabled : false },
         months: rows.map((r) => ({ year: r.year, month: r.month, enabled: r.enabled })),
       },
     });
@@ -73,7 +74,7 @@ export async function PATCH(req: Request) {
       action: "LATE_FEE_MONTH_TOGGLED",
       entity: "LateFeeMonthConfig",
       entityId: row.id,
-      oldValues: { enabled: existing ? existing.enabled : true },
+      oldValues: { enabled: existing ? existing.enabled : false },
       newValues: { year, month, enabled },
       ipAddress: getIpAddress(req.headers),
       userAgent: getUserAgent(req.headers),

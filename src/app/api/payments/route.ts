@@ -175,6 +175,74 @@ export async function POST(req: NextRequest) {
       userAgent: getUserAgent(req.headers),
     });
 
+    // Notify admins that a new payment is waiting for review: every
+    // SUPER_ADMIN, plus the HOSTEL_MANAGER(s) assigned to this bill's
+    // hostel — the same people who can verify it. Push + in-app
+    // notification record. Failure-isolated: a notification problem must
+    // never fail the student's payment submission.
+    try {
+      const [payer, superAdmins, managerAssignments] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id: user.id },
+          select: {
+            username: true,
+            studentProfile: { select: { fullName: true } },
+          },
+        }),
+        prisma.user.findMany({
+          where: { role: "SUPER_ADMIN", status: "ACTIVE" },
+          select: { id: true },
+        }),
+        prisma.hostelManagerAssignment.findMany({
+          where: {
+            hostelId: bill.hostelId,
+            isActive: true,
+            user: { status: "ACTIVE" },
+          },
+          select: { userId: true },
+        }),
+      ]);
+
+      const recipientIds = Array.from(
+        new Set([
+          ...superAdmins.map((a) => a.id),
+          ...managerAssignments.map((m) => m.userId),
+        ])
+      ).filter((id) => id !== user.id);
+
+      if (recipientIds.length > 0) {
+        const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const studentName =
+          payer?.studentProfile?.fullName || payer?.username || "A student";
+        const monthLabel =
+          bill.month >= 1
+            ? `${MONTH_NAMES[bill.month - 1]} ${bill.year}`
+            : "hostel fee";
+        const title = "New payment received";
+        const message = `${studentName} submitted ₹${parsedAmount.toLocaleString("en-IN")} for ${monthLabel}${
+          utrNumber ? ` (UTR ${utrNumber})` : ""
+        }. Please review and approve.`;
+
+        const { notify } = await import("@/lib/notify");
+        for (const recipientId of recipientIds) {
+          await notify({
+            userId: recipientId,
+            title,
+            message,
+            type: "PAYMENT_RECEIVED",
+            data: {
+              event: "PAYMENT_RECEIVED",
+              route: "bill",
+              billId,
+              paymentId: payment.id,
+            },
+          });
+        }
+      }
+    } catch (notifyErr) {
+      console.error("[Payments] Failed to notify admins of new payment:", notifyErr);
+    }
+
     return successResponse(payment, 201);
   } catch (error: any) {
     console.error("Error submitting payment:", error);
