@@ -96,20 +96,26 @@ export async function POST(req: NextRequest) {
       return errorResponse("This bill is already paid in full", 409, "BILL_ALREADY_PAID");
     }
 
+    // Strict UTR check across ALL users: one bank transaction can be
+    // claimed only once, by anyone. The same UTR submitted by a
+    // different student is treated as a duplicate (fraud guard); the
+    // other student's identity is never revealed in the message.
+    // REJECTED records never block (corrected resubmission).
     const cleanUtr = typeof utrNumber === "string" ? utrNumber.trim() : "";
     if (cleanUtr) {
       const utrReuse = await prisma.payment.findFirst({
         where: {
-          userId: user.id,
           utrNumber: cleanUtr,
           status: { in: ["PENDING_REVIEW", "APPROVED"] },
         },
         orderBy: { submittedAt: "desc" },
-        select: { amount: true, status: true, submittedAt: true },
+        select: { amount: true, status: true, submittedAt: true, userId: true },
       });
       if (utrReuse) {
         return errorResponse(
-          `Duplicate payment — UTR ${cleanUtr} was already submitted (₹${utrReuse.amount.toNumber().toLocaleString("en-IN")}, ${utrReuse.status === "APPROVED" ? "approved" : "under review"}). One bank transaction can be used only once.`,
+          utrReuse.userId === user.id
+            ? `Duplicate payment — UTR ${cleanUtr} was already submitted (₹${utrReuse.amount.toNumber().toLocaleString("en-IN")}, ${utrReuse.status === "APPROVED" ? "approved" : "under review"}). One bank transaction can be used only once.`
+            : `Duplicate payment — UTR ${cleanUtr} was already submitted by another student. One bank transaction can be used only once. If this is your payment, contact the hostel manager.`,
           409,
           "DUPLICATE_UTR"
         );
@@ -143,11 +149,28 @@ export async function POST(req: NextRequest) {
         orderBy: [{ year: "asc" }, { month: "asc" }],
         select: { id: true, month: true, year: true, totalAmount: true, paidAmount: true },
       });
+      // An earlier month whose balance is fully covered by a payment
+      // under review (money sent, waiting approval) does not block the
+      // next month — the student may submit it now. A partial pending
+      // payment still blocks for the uncovered remainder.
+      const pendingByBill = new Map<string, number>();
+      if (earlierBills.length) {
+        const pending = await prisma.payment.findMany({
+          where: {
+            billId: { in: earlierBills.map((b) => b.id) },
+            status: "PENDING_REVIEW",
+          },
+          select: { billId: true, amount: true },
+        });
+        for (const p of pending) {
+          pendingByBill.set(p.billId, (pendingByBill.get(p.billId) || 0) + p.amount.toNumber());
+        }
+      }
       const blocker = earlierBills.find(
-        (b) => b.totalAmount.toNumber() - b.paidAmount.toNumber() > 0
+        (b) => b.totalAmount.toNumber() - b.paidAmount.toNumber() - (pendingByBill.get(b.id) || 0) > 0
       );
       if (blocker) {
-        const due = blocker.totalAmount.toNumber() - blocker.paidAmount.toNumber();
+        const due = blocker.totalAmount.toNumber() - blocker.paidAmount.toNumber() - (pendingByBill.get(blocker.id) || 0);
         return errorResponse(
           `Pay ${MONTH_NAMES[blocker.month - 1]} ${blocker.year} first — ₹${due.toLocaleString("en-IN")} still due. You can't pay ${MONTH_NAMES[bill.month - 1]} ${bill.year} while an earlier month is unpaid.`,
           409,
