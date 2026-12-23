@@ -73,6 +73,49 @@ export async function POST(req: NextRequest) {
       return errorResponse("Invalid bill", 400, "VALIDATION_ERROR");
     }
 
+    // Duplicate-payment guard: one payment in review at a time per bill,
+    // no payment on a fully settled bill, and one bank transaction (UTR)
+    // can be claimed only once by the same user. Placed here — after
+    // ownership is proven, before any file upload — so a rejected
+    // duplicate never uploads a proof image. REJECTED payments never
+    // block (resubmission of a corrected proof must stay possible); an
+    // APPROVED partial payment blocks only when the bill is fully
+    // settled, so top-ups for the remainder stay legitimate.
+    const existingPending = await prisma.payment.findFirst({
+      where: { billId, status: "PENDING_REVIEW" },
+    });
+    if (existingPending) {
+      return errorResponse(
+        "Duplicate payment — a payment for this bill is already under review. Please wait for the manager to verify it.",
+        409,
+        "DUPLICATE_PAYMENT"
+      );
+    }
+
+    if (bill.status === "PAID" || bill.paidAmount.toNumber() >= bill.totalAmount.toNumber()) {
+      return errorResponse("This bill is already paid in full", 409, "BILL_ALREADY_PAID");
+    }
+
+    const cleanUtr = typeof utrNumber === "string" ? utrNumber.trim() : "";
+    if (cleanUtr) {
+      const utrReuse = await prisma.payment.findFirst({
+        where: {
+          userId: user.id,
+          utrNumber: cleanUtr,
+          status: { in: ["PENDING_REVIEW", "APPROVED"] },
+        },
+        orderBy: { submittedAt: "desc" },
+        select: { amount: true, status: true, submittedAt: true },
+      });
+      if (utrReuse) {
+        return errorResponse(
+          `Duplicate payment — UTR ${cleanUtr} was already submitted (₹${utrReuse.amount.toNumber().toLocaleString("en-IN")}, ${utrReuse.status === "APPROVED" ? "approved" : "under review"}). One bank transaction can be used only once.`,
+          409,
+          "DUPLICATE_UTR"
+        );
+      }
+    }
+
     // Sequential-payment guard (2.0.26): a student must fully settle
     // earlier months before paying a later one — paying December while
     // October/November are still due is not allowed. Monthly bills only
