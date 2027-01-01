@@ -6,10 +6,47 @@ import { z } from "zod";
 
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
+// Accept the new { identifier, password } (email OR mobile number) and keep
+// accepting legacy { email, password } so the website and old app bundles
+// keep working unchanged.
 const loginSchema = z.object({
-  email: z.string().email("Valid email is required"),
+  identifier: z.string().trim().min(1).optional(),
+  email: z.string().trim().min(1).optional(),
   password: z.string().min(1, "Password is required"),
+}).refine((v) => Boolean(v.identifier || v.email), {
+  message: "Email or mobile number is required",
 });
+
+/**
+ * Normalize an Indian mobile number to its bare 10-digit form.
+ * Strips spaces/dashes/parentheses and a leading +91 / 91 / 0.
+ * Returns null when the result is not a valid Indian mobile number.
+ */
+function normalizeMobile(raw: string): string | null {
+  let digits = raw.replace(/[\s\-()]/g, "");
+  if (digits.startsWith("+91")) digits = digits.slice(3);
+  else if (/^91\d{10}$/.test(digits)) digits = digits.slice(2);
+  else if (/^0\d{10}$/.test(digits)) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+/**
+ * Resolve a mobile number to the account email via StudentProfile.mobile.
+ * Stored values may be bare 10-digit, +91…, 91… or 0… — match every variant.
+ * Returns null when there is no match or the number matches more than one
+ * distinct user (ambiguous numbers never log anyone in). parentMobile is
+ * deliberately never matched.
+ */
+async function emailForMobile(mobile: string): Promise<string | null> {
+  const variants = [mobile, `+91${mobile}`, `91${mobile}`, `0${mobile}`];
+  const profiles = await prisma.studentProfile.findMany({
+    where: { mobile: { in: variants } },
+    select: { userId: true, user: { select: { email: true } } },
+  });
+  const userIds = new Set(profiles.map((p) => p.userId));
+  if (userIds.size !== 1) return null;
+  return profiles[0].user.email;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,8 +68,27 @@ export async function POST(req: NextRequest) {
       return errorResponse("Invalid email or password format", 400, "VALIDATION_ERROR");
     }
 
-    const { email, password } = parseResult.data;
+    const { password } = parseResult.data;
+    const identifier = (parseResult.data.identifier || parseResult.data.email || "").trim();
 
+    // Resolve the identifier to an account email. Anything containing '@'
+    // is an email, exactly as before. Otherwise it is treated as a mobile
+    // number; unknown / malformed / ambiguous numbers get the same generic
+    // 401 as a wrong password (no account enumeration).
+    let email: string;
+    if (identifier.includes("@")) {
+      if (!z.string().email().safeParse(identifier).success) {
+        return errorResponse("Invalid email or password format", 400, "VALIDATION_ERROR");
+      }
+      email = identifier;
+    } else {
+      const mobile = normalizeMobile(identifier);
+      const resolved = mobile ? await emailForMobile(mobile) : null;
+      if (!resolved) {
+        return errorResponse("Invalid credentials", 401, "UNAUTHORIZED");
+      }
+      email = resolved;
+    }
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
