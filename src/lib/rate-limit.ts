@@ -10,6 +10,8 @@ const LIMITS: Record<string, RateLimitConfig> = {
   api: { max: 300, windowMs: 60 * 1000 }, // 300/min per user/IP
   uploads: { max: 20, windowMs: 60 * 60 * 1000 }, // 20/hour per user
   announcements_compose: { max: 30, windowMs: 60 * 60 * 1000 }, // 30/hour per sender
+  password_change: { max: 10, windowMs: 60 * 60 * 1000 }, // 10/hour per user
+  password_recover: { max: 5, windowMs: 60 * 60 * 1000 }, // 5/hour per IP+identifier (DOB recovery)
 };
 
 // In-memory sliding window bucket store
