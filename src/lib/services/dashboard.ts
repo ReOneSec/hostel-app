@@ -25,11 +25,13 @@ async function fetchDashboardStats() {
         paidAmount: true,
       },
     }),
+    // Overdue = every unpaid bill past its due date, ALL months/years.
+    // (Was filtered to the current month, so December dues vanished
+    // from the card on 1 January — fixed 2027-01-01.)
     prisma.bill.aggregate({
       where: {
-        month,
-        year,
         dueDate: { lt: now },
+        status: { in: ["GENERATED", "PARTIALLY_PAID", "OVERDUE"] },
       },
       _sum: {
         totalAmount: true,
