@@ -53,6 +53,7 @@ model User {
   remarks               Remark[]
   targetAnnouncements   Announcement[]     @relation("TargetAnnouncements")
   announcementReads     AnnouncementRead[]
+  complaints            Complaint[]
 
   @@index([role, status])
   @@map("users")
@@ -160,6 +161,7 @@ model Hostel {
   rentConfigs         RentConfig[]
   rooms               Room[]
   announcements       Announcement[]
+  complaints          Complaint[]
 
   @@map("hostels")
 }
@@ -785,3 +787,37 @@ model AnnouncementRead {
   @@map("announcement_reads")
 }
 
+
+enum ComplaintCategory {
+  ELECTRICAL
+  PLUMBING
+  CLEANING
+  OTHER
+}
+
+enum ComplaintStatus {
+  SUBMITTED
+  IN_PROGRESS
+  RESOLVED
+  REJECTED
+}
+
+model Complaint {
+  id          String            @id @default(cuid())
+  userId      String
+  hostelId    String
+  category    ComplaintCategory
+  description String            @db.Text
+  photoUrl    String?
+  status      ComplaintStatus   @default(SUBMITTED)
+  remark      String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  user        User              @relation(fields: [userId], references: [id])
+  hostel      Hostel            @relation(fields: [hostelId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([hostelId, status])
+  @@index([status])
+  @@map("complaints")
+}

@@ -17,7 +17,9 @@ export async function PATCH(req: NextRequest) {
         where: { userId: session.user.id },
       }),
       prisma.document.findMany({
-        where: { userId: session.user.id },
+        // 2.0.50: a REJECTED-only document must not satisfy the
+        // any-one-ID rule (spec section 7 gap).
+        where: { userId: session.user.id, status: { not: "REJECTED" } },
       }),
       prisma.selfie.findFirst({
         where: { userId: session.user.id, isCurrent: true },
