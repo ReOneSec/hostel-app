@@ -38,28 +38,50 @@ export async function PATCH(
 
     if (action === "APPROVE") {
       // 1. Update the StudentProfile
-      const rawChanges = request.requestedChanges as Record<string, any>;
+      const rawChanges = (request.requestedChanges || {}) as Record<string, any>;
       const allowedFields = [
-        "fullName", "fatherName", "motherName", "mobile", 
-        "parentMobile", "dateOfBirth", "permanentAddress", 
+        "fullName", "fatherName", "motherName", "mobile",
+        "parentMobile", "personalEmail", "dateOfBirth", "permanentAddress",
         "emergencyContact", "bloodGroup", "gender",
         "chronicIllnesses", "allergies", "regularMedications"
       ];
-      
+
       const safeChanges: Record<string, any> = {};
       for (const field of allowedFields) {
-        if (field in rawChanges) {
-          if (field === "dateOfBirth" && rawChanges[field]) {
-            safeChanges[field] = new Date(rawChanges[field]);
-          } else {
-            safeChanges[field] = rawChanges[field];
+        if (!(field in rawChanges)) continue;
+        const value = rawChanges[field];
+        if (value === undefined) continue;
+        if (field === "dateOfBirth") {
+          if (!value) { safeChanges[field] = null; continue; }
+          const dob = new Date(value);
+          if (isNaN(dob.getTime())) {
+            return errorResponse("Invalid date of birth in the request", 400);
           }
+          safeChanges[field] = dob;
+          continue;
         }
+        if (value !== null && typeof value !== "string") {
+          return errorResponse(`Invalid value for ${field} in the request`, 400);
+        }
+        const trimmed = typeof value === "string" ? value.trim() : value;
+        // parentMobile is required in the schema — never blank it out.
+        if (field === "parentMobile" && !trimmed) continue;
+        safeChanges[field] = trimmed === "" ? null : trimmed;
       }
-      
-      const updatedProfile = await prisma.studentProfile.update({
+
+      // Upsert, not update: staff accounts (e.g. a Super Admin who sent a
+      // profile-change request from the app) have no StudentProfile row,
+      // and update() threw P2025 -> 500 "Internal server error".
+      // parentMobile is the only required column; default it from the
+      // request (or empty) when creating.
+      const updatedProfile = await prisma.studentProfile.upsert({
         where: { userId: request.userId },
-        data: safeChanges,
+        update: safeChanges,
+        create: {
+          userId: request.userId,
+          parentMobile: safeChanges.parentMobile || safeChanges.mobile || "",
+          ...safeChanges,
+        },
       });
 
       // 2. Mark request as APPROVED
